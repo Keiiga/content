@@ -1,0 +1,382 @@
+{
+  "name": "Appointment Scheduling Flow - Agendamiento",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "appointment-scheduling",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-appointment-scheduling",
+      "name": "Webhook - Agendamiento",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "appointment-scheduling-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Procesar solicitud de agendamiento\nconst input = $input.first().json;\n\n// Extraer información de la cita\nconst appointmentData = {\n  customer_id: input.customer_id,\n  customer_name: input.customer_name || input.name,\n  customer_email: input.customer_email || input.email,\n  customer_phone: input.customer_phone || input.phone,\n  service_type: input.service_type || null,\n  service_description: input.service_description || null,\n  preferred_date: input.preferred_date || null,\n  preferred_time: input.preferred_time || null,\n  duration: input.duration || 60, // minutos por defecto\n  notes: input.notes || null,\n  urgency: input.urgency || 'normal'\n};\n\n// Validar datos requeridos\nconst requiredFields = ['customer_id', 'customer_name', 'customer_email'];\nconst missingFields = requiredFields.filter(field => !appointmentData[field]);\n\nif (missingFields.length > 0) {\n  return {\n    json: {\n      error: true,\n      message: `Campos requeridos faltantes: ${missingFields.join(', ')}`,\n      missing_fields: missingFields\n    }\n  };\n}\n\n// Procesar fecha y hora\nif (appointmentData.preferred_date && appointmentData.preferred_time) {\n  try {\n    const dateTime = new Date(`${appointmentData.preferred_date}T${appointmentData.preferred_time}`);\n    appointmentData.start_time = dateTime.toISOString();\n    appointmentData.end_time = new Date(dateTime.getTime() + appointmentData.duration * 60000).toISOString();\n  } catch (error) {\n    return {\n      json: {\n        error: true,\n        message: 'Formato de fecha u hora inválido',\n        error_details: error.message\n      }\n    };\n  }\n}\n\nreturn {\n  json: appointmentData\n};"
+      },
+      "id": "process-appointment-request",
+      "name": "Procesar Solicitud Cita",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "has-error",
+              "leftValue": "={{ $json.error }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equal"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "error-check-router",
+      "name": "¿Hay Error en Datos?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM services WHERE name ILIKE $1 OR description ILIKE $1 LIMIT 1",
+        "additionalFields": {
+          "queryParams": "={{ ['%' + $json.service_type + '%'] }}"
+        }
+      },
+      "id": "find-service-for-appointment",
+      "name": "Buscar Servicio para Cita",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "resource": "calendar",
+        "operation": "getAll",
+        "calendar": "primary",
+        "returnAll": false,
+        "limit": 10,
+        "filters": {
+          "timeMin": "={{ $json.start_time }}",
+          "timeMax": "={{ $json.end_time }}"
+        }
+      },
+      "id": "check-google-calendar-availability",
+      "name": "Verificar Disponibilidad Google Calendar",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "calendar-conflicts",
+              "leftValue": "={{ $json.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "availability-check-router",
+      "name": "¿Hay Conflictos de Horario?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1340, 300]
+    },
+    {
+      "parameters": {
+        "resource": "calendar",
+        "operation": "create",
+        "calendar": "primary",
+        "title": "={{ $json.customer_name }} - {{ $json.service_type }}",
+        "location": "Oficina Principal",
+        "start": "={{ $json.start_time }}",
+        "end": "={{ $json.end_time }}",
+        "description": "={{ 'Cliente: ' + $json.customer_name + '\\nEmail: ' + $json.customer_email + '\\nTeléfono: ' + $json.customer_phone + '\\nServicio: ' + $json.service_type + '\\nNotas: ' + ($json.notes || 'Sin notas adicionales') }}",
+        "additionalFields": {
+          "attendees": "={{ [$json.customer_email] }}",
+          "reminders": {
+            "useDefault": false,
+            "overrides": [
+              {
+                "method": "email",
+                "minutes": 1440
+              },
+              {
+                "method": "popup",
+                "minutes": 30
+              }
+            ]
+          }
+        }
+      },
+      "id": "create-google-calendar-event",
+      "name": "Crear Evento Google Calendar",
+      "type": "n8n-nodes-base.googleCalendar",
+      "typeVersion": 2,
+      "position": [1560, 200]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list"
+        },
+        "table": {
+          "__rl": true,
+          "value": "appointments",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "customer_id": "={{ $json.customer_id }}",
+            "service_id": "={{ $('Buscar Servicio para Cita').first().json[0].id }}",
+            "google_calendar_id": "={{ $('Crear Evento Google Calendar').first().json.id }}",
+            "start_time": "={{ $json.start_time }}",
+            "end_time": "={{ $json.end_time }}",
+            "duration": "={{ $json.duration }}",
+            "status": "confirmed",
+            "notes": "={{ $json.notes }}",
+            "created_at": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "save-appointment-db",
+      "name": "Guardar Cita en BD",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [1780, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generar respuesta de confirmación de cita\nconst appointmentData = $('Procesar Solicitud Cita').first().json;\nconst googleEvent = $('Crear Evento Google Calendar').first().json;\nconst savedAppointment = $('Guardar Cita en BD').first().json;\n\nconst startDate = new Date(appointmentData.start_time);\nconst endDate = new Date(appointmentData.end_time);\n\nlet message = `✅ **Cita Confirmada**\\n\\n`;\nmessage += `**Cliente:** ${appointmentData.customer_name}\\n`;\nmessage += `**Servicio:** ${appointmentData.service_type}\\n`;\nmessage += `**Fecha:** ${startDate.toLocaleDateString()}\\n`;\nmessage += `**Hora:** ${startDate.toLocaleTimeString()} - ${endDate.toLocaleTimeString()}\\n`;\nmessage += `**Duración:** ${appointmentData.duration} minutos\\n`;\nmessage += `**ID de Cita:** #${savedAppointment.id}\\n\\n`;\nmessage += `Se ha enviado una invitación a tu calendario.\\n`;\nmessage += `Te recordaremos 24 horas antes de la cita.`;\n\nreturn {\n  json: {\n    success: true,\n    message: message,\n    appointment_id: savedAppointment.id,\n    google_calendar_id: googleEvent.id,\n    customer_id: appointmentData.customer_id,\n    start_time: appointmentData.start_time,\n    end_time: appointmentData.end_time\n  }\n};"
+      },
+      "id": "format-appointment-confirmation",
+      "name": "Formatear Confirmación Cita",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2000, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generar respuesta de conflicto de horario\nconst appointmentData = $('Procesar Solicitud Cita').first().json;\nconst calendarEvents = $input.first().json;\n\nlet message = `❌ **Conflicto de Horario**\\n\\n`;\nmessage += `Lo sentimos, el horario solicitado no está disponible:\\n`;\nmessage += `**Fecha:** ${new Date(appointmentData.start_time).toLocaleDateString()}\\n`;\nmessage += `**Hora:** ${new Date(appointmentData.start_time).toLocaleTimeString()}\\n\\n`;\nmessage += `**Horarios ocupados:**\\n`;\ncalendarEvents.forEach((event, index) => {\n  const eventStart = new Date(event.start.dateTime || event.start.date);\n  const eventEnd = new Date(event.end.dateTime || event.end.date);\n  message += `${index + 1}. ${eventStart.toLocaleTimeString()} - ${eventEnd.toLocaleTimeString()}\\n`;\n});\n\nmessage += `\\nPor favor, selecciona otro horario o contacta con nosotros para coordinar.`;\n\nreturn {\n  json: {\n    success: false,\n    message: message,\n    conflicts: calendarEvents,\n    customer_id: appointmentData.customer_id\n  }\n};"
+      },
+      "id": "format-scheduling-conflict",
+      "name": "Formatear Conflicto de Horario",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generar respuesta de error\nconst errorData = $input.first().json;\n\nreturn {\n  json: {\n    success: false,\n    message: `❌ **Error en la Solicitud**\\n\\n${errorData.message}`,\n    error_details: errorData\n  }\n};"
+      },
+      "id": "format-error-response",
+      "name": "Formatear Respuesta Error",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 500]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}"
+      },
+      "id": "response-appointment-scheduling",
+      "name": "Respuesta Agendamiento",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2220, 300]
+    }
+  ],
+  "connections": {
+    "Webhook - Agendamiento": {
+      "main": [
+        [
+          {
+            "node": "Procesar Solicitud Cita",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Procesar Solicitud Cita": {
+      "main": [
+        [
+          {
+            "node": "¿Hay Error en Datos?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Hay Error en Datos?": {
+      "main": [
+        [
+          {
+            "node": "Buscar Servicio para Cita",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Formatear Respuesta Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Buscar Servicio para Cita": {
+      "main": [
+        [
+          {
+            "node": "Verificar Disponibilidad Google Calendar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Verificar Disponibilidad Google Calendar": {
+      "main": [
+        [
+          {
+            "node": "¿Hay Conflictos de Horario?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Hay Conflictos de Horario?": {
+      "main": [
+        [
+          {
+            "node": "Crear Evento Google Calendar",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Formatear Conflicto de Horario",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Crear Evento Google Calendar": {
+      "main": [
+        [
+          {
+            "node": "Guardar Cita en BD",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardar Cita en BD": {
+      "main": [
+        [
+          {
+            "node": "Formatear Confirmación Cita",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formatear Confirmación Cita": {
+      "main": [
+        [
+          {
+            "node": "Respuesta Agendamiento",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formatear Conflicto de Horario": {
+      "main": [
+        [
+          {
+            "node": "Respuesta Agendamiento",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formatear Respuesta Error": {
+      "main": [
+        [
+          {
+            "node": "Respuesta Agendamiento",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "id": "appointment-scheduling-flow",
+  "tags": [
+    {
+      "createdAt": "2024-01-01T00:00:00.000Z",
+      "updatedAt": "2024-01-01T00:00:00.000Z",
+      "id": "appointment-scheduling",
+      "name": "appointment-scheduling"
+    }
+  ]
+}
