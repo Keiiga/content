@@ -1,0 +1,400 @@
+{
+  "name": "Order Management Flow - Gestión de Pedidos",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "order-management",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-order-management",
+      "name": "Webhook - Gestión Pedidos",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "order-management-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Procesar datos de entrada para gestión de pedidos\nconst input = $input.first().json;\n\n// Extraer información del pedido\nconst orderData = {\n  customer_id: input.customer_id,\n  action: input.action, // 'check_status', 'create', 'update', 'cancel'\n  order_id: input.order_id || null,\n  service_type: input.service_type || null,\n  description: input.description || null,\n  priority: input.priority || 'normal',\n  estimated_duration: input.estimated_duration || null,\n  price: input.price || null\n};\n\nreturn {\n  json: orderData\n};"
+      },
+      "id": "process-order-request",
+      "name": "Procesar Solicitud Pedido",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "action-check-status",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "check_status",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "action-create",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "create",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "action-update",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "update",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "action-cancel",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "cancel",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        }
+      },
+      "id": "order-action-router",
+      "name": "Router - Acción Pedido",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT o.*, s.name as service_name, s.price as service_price FROM orders o LEFT JOIN services s ON o.service_id = s.id WHERE o.customer_id = $1 ORDER BY o.created_at DESC LIMIT 10",
+        "additionalFields": {
+          "queryParams": "={{ [$json.customer_id] }}"
+        }
+      },
+      "id": "get-customer-orders",
+      "name": "Obtener Pedidos del Cliente",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [900, 200]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT s.* FROM services WHERE name ILIKE $1 OR description ILIKE $1 LIMIT 5",
+        "additionalFields": {
+          "queryParams": "={{ ['%' + $json.service_type + '%'] }}"
+        }
+      },
+      "id": "find-service",
+      "name": "Buscar Servicio",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [900, 400]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list"
+        },
+        "table": {
+          "__rl": true,
+          "value": "orders",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "customer_id": "={{ $json.customer_id }}",
+            "service_id": "={{ $('Buscar Servicio').first().json[0].id }}",
+            "description": "={{ $json.description }}",
+            "status": "open",
+            "priority": "={{ $json.priority }}",
+            "estimated_duration": "={{ $json.estimated_duration }}",
+            "price": "={{ $('Buscar Servicio').first().json[0].price }}",
+            "created_at": "={{ new Date().toISOString() }}",
+            "updated_at": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "create-order",
+      "name": "Crear Nuevo Pedido",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [1120, 400]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE orders SET status = $1, updated_at = $2 WHERE id = $3 RETURNING *",
+        "additionalFields": {
+          "queryParams": "={{ [$json.status || 'in_progress', new Date().toISOString(), $json.order_id] }}"
+        }
+      },
+      "id": "update-order-status",
+      "name": "Actualizar Estado Pedido",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [1120, 600]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE orders SET status = 'cancelled', updated_at = $1, cancelled_at = $2 WHERE id = $3 RETURNING *",
+        "additionalFields": {
+          "queryParams": "={{ [new Date().toISOString(), new Date().toISOString(), $json.order_id] }}"
+        }
+      },
+      "id": "cancel-order",
+      "name": "Cancelar Pedido",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [1120, 800]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generar respuesta para consulta de estado de pedidos\nconst orders = $input.first().json;\nconst customerData = $('Procesar Solicitud Pedido').first().json;\n\nif (!orders || orders.length === 0) {\n  return {\n    json: {\n      success: true,\n      message: 'No tienes pedidos registrados actualmente.',\n      orders: [],\n      customer_id: customerData.customer_id\n    }\n  };\n}\n\n// Formatear información de pedidos\nconst formattedOrders = orders.map(order => ({\n  id: order.id,\n  service_name: order.service_name,\n  description: order.description,\n  status: order.status,\n  priority: order.priority,\n  price: order.price,\n  created_at: order.created_at,\n  estimated_duration: order.estimated_duration\n}));\n\n// Generar mensaje de respuesta\nlet message = `Tienes ${orders.length} pedido(s):\\n\\n`;\nformattedOrders.forEach((order, index) => {\n  const statusText = {\n    'open': 'Pendiente',\n    'in_progress': 'En Proceso',\n    'completed': 'Completado',\n    'cancelled': 'Cancelado'\n  }[order.status] || order.status;\n  \n  message += `${index + 1}. **${order.service_name}** - ${statusText}\\n`;\n  message += `   Descripción: ${order.description}\\n`;\n  message += `   Precio: $${order.price}\\n`;\n  message += `   Fecha: ${new Date(order.created_at).toLocaleDateString()}\\n\\n`;\n});\n\nreturn {\n  json: {\n    success: true,\n    message: message,\n    orders: formattedOrders,\n    customer_id: customerData.customer_id\n  }\n};"
+      },
+      "id": "format-order-status-response",
+      "name": "Formatear Respuesta Estado",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generar respuesta para creación de pedido\nconst newOrder = $input.first().json;\nconst customerData = $('Procesar Solicitud Pedido').first().json;\n\nreturn {\n  json: {\n    success: true,\n    message: `✅ Pedido creado exitosamente!\\n\\n**Detalles del pedido:**\\n- ID: #${newOrder.id}\\n- Servicio: ${customerData.service_type}\\n- Descripción: ${customerData.description}\\n- Precio: $${newOrder.price}\\n- Estado: Pendiente\\n\\nTe notificaremos cuando comencemos a trabajar en tu pedido.`,\\n    order: newOrder,\n    customer_id: customerData.customer_id\n  }\n};"
+      },
+      "id": "format-order-creation-response",
+      "name": "Formatear Respuesta Creación",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generar respuesta para actualización de pedido\nconst updatedOrder = $input.first().json;\nconst customerData = $('Procesar Solicitud Pedido').first().json;\n\nconst statusText = {\n  'open': 'Pendiente',\n  'in_progress': 'En Proceso',\n  'completed': 'Completado',\n  'cancelled': 'Cancelado'\n}[updatedOrder.status] || updatedOrder.status;\n\nreturn {\n  json: {\n    success: true,\n    message: `✅ Pedido #${updatedOrder.id} actualizado a: **${statusText}**\\n\\nTe mantendremos informado sobre el progreso.`,\n    order: updatedOrder,\n    customer_id: customerData.customer_id\n  }\n};"
+      },
+      "id": "format-order-update-response",
+      "name": "Formatear Respuesta Actualización",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 600]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generar respuesta para cancelación de pedido\nconst cancelledOrder = $input.first().json;\nconst customerData = $('Procesar Solicitud Pedido').first().json;\n\nreturn {\n  json: {\n    success: true,\n    message: `❌ Pedido #${cancelledOrder.id} cancelado exitosamente.\\n\\nSi tienes alguna pregunta sobre la cancelación, no dudes en contactarnos.`,\n    order: cancelledOrder,\n    customer_id: customerData.customer_id\n  }\n};"
+      },
+      "id": "format-order-cancellation-response",
+      "name": "Formatear Respuesta Cancelación",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1340, 800]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}"
+      },
+      "id": "response-order-management",
+      "name": "Respuesta Gestión Pedidos",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1560, 400]
+    }
+  ],
+  "connections": {
+    "Webhook - Gestión Pedidos": {
+      "main": [
+        [
+          {
+            "node": "Procesar Solicitud Pedido",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Procesar Solicitud Pedido": {
+      "main": [
+        [
+          {
+            "node": "Router - Acción Pedido",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Router - Acción Pedido": {
+      "main": [
+        [
+          {
+            "node": "Obtener Pedidos del Cliente",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Buscar Servicio",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Actualizar Estado Pedido",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Cancelar Pedido",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Obtener Pedidos del Cliente": {
+      "main": [
+        [
+          {
+            "node": "Formatear Respuesta Estado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Buscar Servicio": {
+      "main": [
+        [
+          {
+            "node": "Crear Nuevo Pedido",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Crear Nuevo Pedido": {
+      "main": [
+        [
+          {
+            "node": "Formatear Respuesta Creación",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Actualizar Estado Pedido": {
+      "main": [
+        [
+          {
+            "node": "Formatear Respuesta Actualización",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Cancelar Pedido": {
+      "main": [
+        [
+          {
+            "node": "Formatear Respuesta Cancelación",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formatear Respuesta Estado": {
+      "main": [
+        [
+          {
+            "node": "Respuesta Gestión Pedidos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formatear Respuesta Creación": {
+      "main": [
+        [
+          {
+            "node": "Respuesta Gestión Pedidos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formatear Respuesta Actualización": {
+      "main": [
+        [
+          {
+            "node": "Respuesta Gestión Pedidos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formatear Respuesta Cancelación": {
+      "main": [
+        [
+          {
+            "node": "Respuesta Gestión Pedidos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "id": "order-management-flow",
+  "tags": [
+    {
+      "createdAt": "2024-01-01T00:00:00.000Z",
+      "updatedAt": "2024-01-01T00:00:00.000Z",
+      "id": "order-management",
+      "name": "order-management"
+    }
+  ]
+}

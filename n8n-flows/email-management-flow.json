@@ -1,0 +1,496 @@
+{
+  "name": "Email Management Flow - Gestión de Correos",
+  "nodes": [
+    {
+      "parameters": {
+        "triggerTimes": {
+          "item": [
+            {
+              "mode": "everyMinute"
+            }
+          ]
+        }
+      },
+      "id": "cron-email-check",
+      "name": "Cron - Verificar Correos",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [240, 300]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "getAll",
+        "returnAll": false,
+        "limit": 10,
+        "filters": {
+          "labelIds": "INBOX",
+          "q": "is:unread"
+        }
+      },
+      "id": "fetch-unread-emails",
+      "name": "Obtener Correos No Leídos",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "has-emails",
+              "leftValue": "={{ $json.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "emails-found-router",
+      "name": "¿Hay Correos Nuevos?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Procesar cada correo individualmente\nconst emails = $input.all();\nconst processedEmails = [];\n\nfor (const email of emails) {\n  const emailData = email.json;\n  \n  // Extraer información del correo\n  const processedEmail = {\n    id: emailData.id,\n    threadId: emailData.threadId,\n    from: emailData.from,\n    to: emailData.to,\n    subject: emailData.subject,\n    body: emailData.body || emailData.snippet,\n    timestamp: emailData.timestamp,\n    labels: emailData.labelIds || [],\n    attachments: emailData.attachments || []\n  };\n  \n  // Detectar tipo de correo\n  const subject = emailData.subject.toLowerCase();\n  const body = (emailData.body || emailData.snippet || '').toLowerCase();\n  \n  if (subject.includes('cotización') || subject.includes('precio') || body.includes('precio') || body.includes('costo')) {\n    processedEmail.type = 'pricing_inquiry';\n  } else if (subject.includes('cita') || subject.includes('agendar') || body.includes('cita') || body.includes('agendar')) {\n    processedEmail.type = 'appointment_request';\n  } else if (subject.includes('pedido') || subject.includes('orden') || body.includes('pedido') || body.includes('orden')) {\n    processedEmail.type = 'order_inquiry';\n  } else if (subject.includes('soporte') || subject.includes('ayuda') || body.includes('soporte') || body.includes('ayuda')) {\n    processedEmail.type = 'support_request';\n  } else {\n    processedEmail.type = 'general_inquiry';\n  }\n  \n  // Extraer información del cliente\n  const fromEmail = emailData.from;\n  processedEmail.customer_email = fromEmail;\n  \n  // Intentar extraer nombre del remitente\n  const nameMatch = fromEmail.match(/^([^<]+)\s*</);\n  if (nameMatch) {\n    processedEmail.customer_name = nameMatch[1].trim();\n  } else {\n    processedEmail.customer_name = fromEmail.split('@')[0];\n  }\n  \n  processedEmails.push(processedEmail);\n}\n\nreturn processedEmails.map(email => ({ json: email }));"
+      },
+      "id": "process-emails",
+      "name": "Procesar Correos",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM customers WHERE email = $1 LIMIT 1",
+        "additionalFields": {
+          "queryParams": "={{ [$json.customer_email] }}"
+        }
+      },
+      "id": "find-customer-by-email",
+      "name": "Buscar Cliente por Email",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "customer-found",
+              "leftValue": "={{ $json.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "customer-exists-router",
+      "name": "¿Cliente Existe?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1340, 300]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list"
+        },
+        "table": {
+          "__rl": true,
+          "value": "customers",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "email": "={{ $json.customer_email }}",
+            "name": "={{ $json.customer_name }}",
+            "created_at": "={{ new Date().toISOString() }}",
+            "last_contact": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "create-customer-from-email",
+      "name": "Crear Cliente desde Email",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [1560, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Combinar datos del cliente con el correo\nconst emailData = $('Procesar Correos').first().json;\nconst customerData = $input.first().json;\n\nlet customerId;\nlet customerInfo;\n\nif (customerData && customerData.length > 0) {\n  // Cliente existente\n  customerId = customerData[0].id;\n  customerInfo = customerData[0];\n} else {\n  // Nuevo cliente creado\n  const newCustomer = $('Crear Cliente desde Email').first().json;\n  customerId = newCustomer.id;\n  customerInfo = newCustomer;\n}\n\nreturn {\n  json: {\n    ...emailData,\n    customer_id: customerId,\n    customer_data: customerInfo\n  }\n};"
+      },
+      "id": "merge-customer-email-data",
+      "name": "Combinar Datos Cliente Email",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1780, 300]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list"
+        },
+        "table": {
+          "__rl": true,
+          "value": "chat_history",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "customer_id": "={{ $json.customer_id }}",
+            "channel": "email",
+            "message": "={{ $json.subject + ': ' + $json.body }}",
+            "intent": "={{ $json.type }}",
+            "timestamp": "={{ $json.timestamp }}",
+            "external_id": "={{ $json.id }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "save-email-to-chat-history",
+      "name": "Guardar Email en Historial",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [2000, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "type-pricing",
+              "leftValue": "={{ $json.type }}",
+              "rightValue": "pricing_inquiry",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "type-appointment",
+              "leftValue": "={{ $json.type }}",
+              "rightValue": "appointment_request",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            },
+            {
+              "id": "type-order",
+              "leftValue": "={{ $json.type }}",
+              "rightValue": "order_inquiry",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "or"
+        }
+      },
+      "id": "email-type-router",
+      "name": "Router - Tipo de Email",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [2220, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generar respuesta automática para consulta de precios\nconst emailData = $input.first().json;\n\nconst subject = `Re: ${emailData.subject}`;\nconst body = `Hola ${emailData.customer_name},\\n\\nGracias por tu consulta sobre precios.\\n\\nHemos recibido tu solicitud y nuestro equipo la está revisando. Te responderemos con una cotización detallada en las próximas 24 horas.\\n\\nMientras tanto, puedes consultar nuestros servicios en nuestra página web o contactarnos por WhatsApp para una respuesta más rápida.\\n\\nSaludos cordiales,\\nEquipo de Atención al Cliente`;\n\nreturn {\n  json: {\n    to: emailData.customer_email,\n    subject: subject,\n    body: body,\n    threadId: emailData.threadId,\n    customer_id: emailData.customer_id\n  }\n};"
+      },
+      "id": "generate-pricing-auto-reply",
+      "name": "Generar Respuesta Precios",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2440, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generar respuesta automática para solicitud de cita\nconst emailData = $input.first().json;\n\nconst subject = `Re: ${emailData.subject}`;\nconst body = `Hola ${emailData.customer_name},\\n\\nGracias por tu interés en agendar una cita.\\n\\nPara facilitar el proceso, te invitamos a usar nuestro sistema de agendamiento online donde podrás ver los horarios disponibles en tiempo real:\\n\\n🔗 [Agendar Cita Online]\\n\\nO si prefieres, puedes contactarnos por WhatsApp para coordinar directamente.\\n\\nSaludos cordiales,\\nEquipo de Atención al Cliente`;\n\nreturn {\n  json: {\n    to: emailData.customer_email,\n    subject: subject,\n    body: body,\n    threadId: emailData.threadId,\n    customer_id: emailData.customer_id\n  }\n};"
+      },
+      "id": "generate-appointment-auto-reply",
+      "name": "Generar Respuesta Cita",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2440, 400]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generar respuesta automática para consulta de pedido\nconst emailData = $input.first().json;\n\nconst subject = `Re: ${emailData.subject}`;\nconst body = `Hola ${emailData.customer_name},\\n\\nGracias por tu consulta sobre tu pedido.\\n\\nPara obtener información actualizada sobre el estado de tu pedido, puedes:\\n\\n1. Consultar en nuestro sistema online con tu ID de cliente\\n2. Contactarnos por WhatsApp para una respuesta más rápida\\n3. Responder a este correo con tu número de pedido\\n\\nTe responderemos con los detalles en las próximas horas.\\n\\nSaludos cordiales,\\nEquipo de Atención al Cliente`;\n\nreturn {\n  json: {\n    to: emailData.customer_email,\n    subject: subject,\n    body: body,\n    threadId: emailData.threadId,\n    customer_id: emailData.customer_id\n  }\n};"
+      },
+      "id": "generate-order-auto-reply",
+      "name": "Generar Respuesta Pedido",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2440, 600]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "to": "={{ $json.to }}",
+        "subject": "={{ $json.subject }}",
+        "message": "={{ $json.body }}",
+        "additionalFields": {
+          "threadId": "={{ $json.threadId }}"
+        }
+      },
+      "id": "send-auto-reply-email",
+      "name": "Enviar Respuesta Automática",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [2660, 300]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "modify",
+        "messageId": "={{ $('Procesar Correos').first().json.id }}",
+        "additionalFields": {
+          "addLabelIds": "PROCESSED"
+        }
+      },
+      "id": "mark-email-processed",
+      "name": "Marcar Email como Procesado",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [2880, 300]
+    }
+  ],
+  "connections": {
+    "Cron - Verificar Correos": {
+      "main": [
+        [
+          {
+            "node": "Obtener Correos No Leídos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Obtener Correos No Leídos": {
+      "main": [
+        [
+          {
+            "node": "¿Hay Correos Nuevos?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Hay Correos Nuevos?": {
+      "main": [
+        [
+          {
+            "node": "Procesar Correos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Procesar Correos": {
+      "main": [
+        [
+          {
+            "node": "Buscar Cliente por Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Buscar Cliente por Email": {
+      "main": [
+        [
+          {
+            "node": "¿Cliente Existe?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Cliente Existe?": {
+      "main": [
+        [
+          {
+            "node": "Combinar Datos Cliente Email",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Crear Cliente desde Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Crear Cliente desde Email": {
+      "main": [
+        [
+          {
+            "node": "Combinar Datos Cliente Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Combinar Datos Cliente Email": {
+      "main": [
+        [
+          {
+            "node": "Guardar Email en Historial",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardar Email en Historial": {
+      "main": [
+        [
+          {
+            "node": "Router - Tipo de Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Router - Tipo de Email": {
+      "main": [
+        [
+          {
+            "node": "Generar Respuesta Precios",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Generar Respuesta Cita",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Generar Respuesta Pedido",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generar Respuesta Precios": {
+      "main": [
+        [
+          {
+            "node": "Enviar Respuesta Automática",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generar Respuesta Cita": {
+      "main": [
+        [
+          {
+            "node": "Enviar Respuesta Automática",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generar Respuesta Pedido": {
+      "main": [
+        [
+          {
+            "node": "Enviar Respuesta Automática",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar Respuesta Automática": {
+      "main": [
+        [
+          {
+            "node": "Marcar Email como Procesado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "id": "email-management-flow",
+  "tags": [
+    {
+      "createdAt": "2024-01-01T00:00:00.000Z",
+      "updatedAt": "2024-01-01T00:00:00.000Z",
+      "id": "email-management",
+      "name": "email-management"
+    }
+  ]
+}

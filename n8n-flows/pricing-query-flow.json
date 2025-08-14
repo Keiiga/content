@@ -1,0 +1,263 @@
+{
+  "name": "Pricing Query Flow - Consulta de Precios",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "pricing-query",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-pricing-query",
+      "name": "Webhook - Consulta Precios",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "pricing-query-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Procesar consulta de precios\nconst input = $input.first().json;\n\n// Extraer información de la consulta\nconst pricingData = {\n  customer_id: input.customer_id,\n  service_type: input.service_type || null,\n  service_description: input.service_description || null,\n  quantity: input.quantity || 1,\n  urgency: input.urgency || 'normal', // 'low', 'normal', 'high', 'urgent'\n  special_requirements: input.special_requirements || null,\n  message: input.message || ''\n};\n\n// Detectar tipo de servicio del mensaje si no se especifica\nif (!pricingData.service_type && pricingData.message) {\n  const serviceKeywords = {\n    'diseño': 'design',\n    'web': 'web_development',\n    'aplicación': 'app_development',\n    'mantenimiento': 'maintenance',\n    'consultoría': 'consulting',\n    'marketing': 'marketing',\n    'seo': 'seo',\n    'redes sociales': 'social_media'\n  };\n  \n  const lowerMessage = pricingData.message.toLowerCase();\n  for (const [keyword, service] of Object.entries(serviceKeywords)) {\n    if (lowerMessage.includes(keyword)) {\n      pricingData.service_type = service;\n      break;\n    }\n  }\n}\n\nreturn {\n  json: pricingData\n};"
+      },
+      "id": "process-pricing-request",
+      "name": "Procesar Consulta Precios",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM services WHERE name ILIKE $1 OR description ILIKE $1 OR category ILIKE $1 ORDER BY price ASC",
+        "additionalFields": {
+          "queryParams": "={{ ['%' + $json.service_type + '%'] }}"
+        }
+      },
+      "id": "search-services",
+      "name": "Buscar Servicios",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "services-found",
+              "leftValue": "={{ $json.length }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "services-found-router",
+      "name": "¿Se Encontraron Servicios?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generar cotización personalizada\nconst services = $input.first().json;\nconst requestData = $('Procesar Consulta Precios').first().json;\n\n// Calcular precios con modificadores\nconst quotes = services.map(service => {\n  let basePrice = parseFloat(service.price);\n  let finalPrice = basePrice;\n  \n  // Aplicar modificadores por urgencia\n  const urgencyMultipliers = {\n    'low': 0.9,\n    'normal': 1.0,\n    'high': 1.2,\n    'urgent': 1.5\n  };\n  \n  finalPrice *= urgencyMultipliers[requestData.urgency] || 1.0;\n  \n  // Aplicar cantidad\n  finalPrice *= requestData.quantity;\n  \n  // Aplicar descuento por cliente frecuente si aplica\n  if (requestData.customer_id) {\n    // Aquí se podría consultar el historial del cliente\n    // Por ahora, descuento básico del 5% para clientes existentes\n    finalPrice *= 0.95;\n  }\n  \n  return {\n    service_id: service.id,\n    service_name: service.name,\n    service_description: service.description,\n    base_price: basePrice,\n    final_price: Math.round(finalPrice * 100) / 100,\n    quantity: requestData.quantity,\n    urgency: requestData.urgency,\n    estimated_duration: service.estimated_duration,\n    category: service.category\n  };\n});\n\n// Ordenar por precio\nquotes.sort((a, b) => a.final_price - b.final_price);\n\nreturn {\n  json: {\n    quotes: quotes,\n    request_data: requestData,\n    total_services: quotes.length\n  }\n};"
+      },
+      "id": "generate-quotes",
+      "name": "Generar Cotizaciones",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 200]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list"
+        },
+        "table": {
+          "__rl": true,
+          "value": "quotes",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "customer_id": "={{ $json.request_data.customer_id }}",
+            "service_id": "={{ $json.quotes[0].service_id }}",
+            "base_price": "={{ $json.quotes[0].base_price }}",
+            "final_price": "={{ $json.quotes[0].final_price }}",
+            "quantity": "={{ $json.quotes[0].quantity }}",
+            "urgency": "={{ $json.quotes[0].urgency }}",
+            "status": "pending",
+            "valid_until": "={{ new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString() }}",
+            "created_at": "={{ new Date().toISOString() }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "save-quote",
+      "name": "Guardar Cotización",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [1340, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generar respuesta con precios\nconst quoteData = $input.first().json;\nconst quotes = quoteData.quotes;\nconst requestData = quoteData.request_data;\nconst savedQuote = $('Guardar Cotización').first().json;\n\n// Crear mensaje de respuesta\nlet message = `💰 **Cotización de Precios**\\n\\n`;\n\nif (quotes.length === 1) {\n  const quote = quotes[0];\n  message += `**Servicio:** ${quote.service_name}\\n`;\n  message += `**Precio base:** $${quote.base_price}\\n`;\n  message += `**Precio final:** $${quote.final_price}\\n`;\n  message += `**Cantidad:** ${quote.quantity}\\n`;\n  message += `**Urgencia:** ${quote.urgency}\\n`;\n  message += `**Duración estimada:** ${quote.estimated_duration || 'No especificada'}\\n\\n`;\n} else {\n  message += `Encontré ${quotes.length} servicios relacionados:\\n\\n`;\n  quotes.forEach((quote, index) => {\n    message += `${index + 1}. **${quote.service_name}**\\n`;\n    message += `   Precio: $${quote.final_price}\\n`;\n    message += `   Duración: ${quote.estimated_duration || 'No especificada'}\\n\\n`;\n  });\n}\n\nmessage += `**Cotización ID:** #${savedQuote.id}\\n`;\nmessage += `**Válida hasta:** ${new Date(savedQuote.valid_until).toLocaleDateString()}\\n\\n`;\nmessage += `¿Te gustaría proceder con alguno de estos servicios?`;\n\nreturn {\n  json: {\n    success: true,\n    message: message,\n    quotes: quotes,\n    quote_id: savedQuote.id,\n    customer_id: requestData.customer_id\n  }\n};"
+      },
+      "id": "format-pricing-response",
+      "name": "Formatear Respuesta Precios",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1560, 200]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Respuesta cuando no se encuentran servicios\nconst requestData = $('Procesar Consulta Precios').first().json;\n\nlet message = `❓ **Consulta de Precios**\\n\\n`;\nmessage += `No encontré servicios específicos para \"${requestData.service_type}\".\\n\\n`;\nmessage += `**Servicios disponibles:**\\n`;\nmessage += `• Diseño web y gráfico\\n`;\nmessage += `• Desarrollo de aplicaciones\\n`;\nmessage += `• Mantenimiento de sistemas\\n`;\nmessage += `• Consultoría tecnológica\\n`;\nmessage += `• Marketing digital\\n`;\nmessage += `• SEO y posicionamiento\\n\\n`;\nmessage += `Por favor, especifica mejor qué tipo de servicio necesitas o contacta con nuestro equipo para una consulta personalizada.`;\n\nreturn {\n  json: {\n    success: true,\n    message: message,\n    service_type: requestData.service_type,\n    customer_id: requestData.customer_id\n  }\n};"
+      },
+      "id": "format-no-services-response",
+      "name": "Respuesta Sin Servicios",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 400]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}"
+      },
+      "id": "response-pricing-query",
+      "name": "Respuesta Consulta Precios",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1780, 300]
+    }
+  ],
+  "connections": {
+    "Webhook - Consulta Precios": {
+      "main": [
+        [
+          {
+            "node": "Procesar Consulta Precios",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Procesar Consulta Precios": {
+      "main": [
+        [
+          {
+            "node": "Buscar Servicios",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Buscar Servicios": {
+      "main": [
+        [
+          {
+            "node": "¿Se Encontraron Servicios?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Se Encontraron Servicios?": {
+      "main": [
+        [
+          {
+            "node": "Generar Cotizaciones",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respuesta Sin Servicios",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generar Cotizaciones": {
+      "main": [
+        [
+          {
+            "node": "Guardar Cotización",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardar Cotización": {
+      "main": [
+        [
+          {
+            "node": "Formatear Respuesta Precios",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formatear Respuesta Precios": {
+      "main": [
+        [
+          {
+            "node": "Respuesta Consulta Precios",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respuesta Sin Servicios": {
+      "main": [
+        [
+          {
+            "node": "Respuesta Consulta Precios",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "id": "pricing-query-flow",
+  "tags": [
+    {
+      "createdAt": "2024-01-01T00:00:00.000Z",
+      "updatedAt": "2024-01-01T00:00:00.000Z",
+      "id": "pricing-query",
+      "name": "pricing-query"
+    }
+  ]
+}

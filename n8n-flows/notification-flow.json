@@ -1,0 +1,525 @@
+{
+  "name": "Notification Flow - Sistema de Notificaciones",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "send-notification",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "webhook-notification",
+      "name": "Webhook - Enviar Notificación",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [240, 300],
+      "webhookId": "notification-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Procesar solicitud de notificación\nconst input = $input.first().json;\n\n// Validar datos requeridos\nconst requiredFields = ['customer_id', 'type', 'message'];\nconst missingFields = requiredFields.filter(field => !input[field]);\n\nif (missingFields.length > 0) {\n  return {\n    json: {\n      error: true,\n      message: `Campos requeridos faltantes: ${missingFields.join(', ')}`,\n      missing_fields: missingFields\n    }\n  };\n}\n\n// Estructurar datos de notificación\nconst notificationData = {\n  customer_id: input.customer_id,\n  type: input.type, // 'appointment_confirmation', 'order_update', 'price_quote', 'general'\n  message: input.message,\n  channels: input.channels || ['email'], // ['email', 'whatsapp', 'sms']\n  priority: input.priority || 'normal', // 'low', 'normal', 'high', 'urgent'\n  scheduled_time: input.scheduled_time || null,\n  template_data: input.template_data || {},\n  external_id: input.external_id || null\n};\n\nreturn {\n  json: notificationData\n};"
+      },
+      "id": "process-notification-request",
+      "name": "Procesar Solicitud Notificación",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [460, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "has-error",
+              "leftValue": "={{ $json.error }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equal"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "error-check-notification",
+      "name": "¿Hay Error en Datos?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [680, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM customers WHERE id = $1 LIMIT 1",
+        "additionalFields": {
+          "queryParams": "={{ [$json.customer_id] }}"
+        }
+      },
+      "id": "get-customer-info",
+      "name": "Obtener Información Cliente",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [900, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generar contenido de notificación según el tipo\nconst notificationData = $('Procesar Solicitud Notificación').first().json;\nconst customerData = $input.first().json[0];\n\nlet emailSubject = '';\nlet emailBody = '';\nlet whatsappMessage = '';\nlet smsMessage = '';\n\nswitch (notificationData.type) {\n  case 'appointment_confirmation':\n    emailSubject = '✅ Confirmación de Cita - ' + customerData.name;\n    emailBody = `Hola ${customerData.name},\\n\\nTu cita ha sido confirmada exitosamente.\\n\\n${notificationData.message}\\n\\nDetalles de la cita:\\n- Fecha: ${notificationData.template_data.date || 'No especificada'}\\n- Hora: ${notificationData.template_data.time || 'No especificada'}\\n- Servicio: ${notificationData.template_data.service || 'No especificado'}\\n\\nSi necesitas cambiar o cancelar tu cita, contacta con nosotros con al menos 24 horas de anticipación.\\n\\nSaludos cordiales,\\nEquipo de Atención al Cliente`;\n    \n    whatsappMessage = `✅ *Confirmación de Cita*\\n\\nHola ${customerData.name}, tu cita ha sido confirmada.\\n\\n${notificationData.message}\\n\\n📅 Fecha: ${notificationData.template_data.date || 'No especificada'}\\n🕐 Hora: ${notificationData.template_data.time || 'No especificada'}\\n🔧 Servicio: ${notificationData.template_data.service || 'No especificado'}`;\n    \n    smsMessage = `Confirmación de cita: ${notificationData.template_data.date} ${notificationData.template_data.time}. ${notificationData.message}`;\n    break;\n    \n  case 'order_update':\n    emailSubject = '📦 Actualización de Pedido - ' + customerData.name;\n    emailBody = `Hola ${customerData.name},\\n\\nTu pedido ha sido actualizado.\\n\\n${notificationData.message}\\n\\nDetalles del pedido:\\n- ID: ${notificationData.template_data.order_id || 'No especificado'}\\n- Estado: ${notificationData.template_data.status || 'No especificado'}\\n- Servicio: ${notificationData.template_data.service || 'No especificado'}\\n\\nPuedes consultar el estado de tu pedido en cualquier momento en nuestro sistema.\\n\\nSaludos cordiales,\\nEquipo de Atención al Cliente`;\n    \n    whatsappMessage = `📦 *Actualización de Pedido*\\n\\nHola ${customerData.name}, tu pedido ha sido actualizado.\\n\\n${notificationData.message}\\n\\n🆔 ID: ${notificationData.template_data.order_id || 'No especificado'}\\n📊 Estado: ${notificationData.template_data.status || 'No especificado'}\\n🔧 Servicio: ${notificationData.template_data.service || 'No especificado'}`;\n    \n    smsMessage = `Pedido ${notificationData.template_data.order_id} actualizado: ${notificationData.template_data.status}. ${notificationData.message}`;\n    break;\n    \n  case 'price_quote':\n    emailSubject = '💰 Cotización de Precios - ' + customerData.name;\n    emailBody = `Hola ${customerData.name},\\n\\nAquí tienes tu cotización personalizada.\\n\\n${notificationData.message}\\n\\nDetalles de la cotización:\\n- Servicio: ${notificationData.template_data.service || 'No especificado'}\\n- Precio: $${notificationData.template_data.price || 'No especificado'}\\n- Válida hasta: ${notificationData.template_data.valid_until || 'No especificada'}\\n\\nPara proceder con el servicio, responde a este correo o contacta con nosotros.\\n\\nSaludos cordiales,\\nEquipo de Atención al Cliente`;\n    \n    whatsappMessage = `💰 *Cotización de Precios*\\n\\nHola ${customerData.name}, aquí tienes tu cotización:\\n\\n${notificationData.message}\\n\\n🔧 Servicio: ${notificationData.template_data.service || 'No especificado'}\\n💵 Precio: $${notificationData.template_data.price || 'No especificado'}\\n⏰ Válida hasta: ${notificationData.template_data.valid_until || 'No especificada'}`;\n    \n    smsMessage = `Cotización: ${notificationData.template_data.service} - $${notificationData.template_data.price}. ${notificationData.message}`;\n    break;\n    \n  default:\n    emailSubject = '📢 Notificación - ' + customerData.name;\n    emailBody = `Hola ${customerData.name},\\n\\n${notificationData.message}\\n\\nSaludos cordiales,\\nEquipo de Atención al Cliente`;\n    \n    whatsappMessage = `📢 *Notificación*\\n\\nHola ${customerData.name},\\n\\n${notificationData.message}`;\n    \n    smsMessage = notificationData.message;\n    break;\n}\n\nreturn {\n  json: {\n    ...notificationData,\n    customer: customerData,\n    email_subject: emailSubject,\n    email_body: emailBody,\n    whatsapp_message: whatsappMessage,\n    sms_message: smsMessage\n  }\n};"
+      },
+      "id": "generate-notification-content",
+      "name": "Generar Contenido Notificación",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1120, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "send-email",
+              "leftValue": "={{ $json.channels.includes('email') }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equal"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "email-channel-router",
+      "name": "¿Enviar por Email?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1340, 200]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "send-whatsapp",
+              "leftValue": "={{ $json.channels.includes('whatsapp') }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equal"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "whatsapp-channel-router",
+      "name": "¿Enviar por WhatsApp?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1340, 400]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "send-sms",
+              "leftValue": "={{ $json.channels.includes('sms') }}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equal"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "sms-channel-router",
+      "name": "¿Enviar por SMS?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1340, 600]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "to": "={{ $json.customer.email }}",
+        "subject": "={{ $json.email_subject }}",
+        "message": "={{ $json.email_body }}"
+      },
+      "id": "send-email-notification",
+      "name": "Enviar Notificación Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2,
+      "position": [1560, 200]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://graph.facebook.com/v18.0/YOUR_PHONE_NUMBER_ID/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_WHATSAPP_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "messaging_product",
+              "value": "whatsapp"
+            },
+            {
+              "name": "to",
+              "value": "={{ $json.customer.phone }}"
+            },
+            {
+              "name": "type",
+              "value": "text"
+            },
+            {
+              "name": "text",
+              "value": "={{ { body: $json.whatsapp_message } }}"
+            }
+          ]
+        }
+      },
+      "id": "send-whatsapp-notification",
+      "name": "Enviar Notificación WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1560, 400]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.twilio.com/2010-04-01/Accounts/YOUR_TWILIO_ACCOUNT_SID/Messages.json",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Basic YOUR_TWILIO_AUTH_TOKEN"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/x-www-form-urlencoded"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "To",
+              "value": "={{ $json.customer.phone }}"
+            },
+            {
+              "name": "From",
+              "value": "YOUR_TWILIO_PHONE_NUMBER"
+            },
+            {
+              "name": "Body",
+              "value": "={{ $json.sms_message }}"
+            }
+          ]
+        }
+      },
+      "id": "send-sms-notification",
+      "name": "Enviar Notificación SMS",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1560, 600]
+    },
+    {
+      "parameters": {
+        "operation": "insert",
+        "schema": {
+          "__rl": true,
+          "value": "public",
+          "mode": "list"
+        },
+        "table": {
+          "__rl": true,
+          "value": "notifications",
+          "mode": "list"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "customer_id": "={{ $json.customer_id }}",
+            "type": "={{ $json.type }}",
+            "message": "={{ $json.message }}",
+            "channels": "={{ $json.channels.join(',') }}",
+            "status": "sent",
+            "sent_at": "={{ new Date().toISOString() }}",
+            "external_id": "={{ $json.external_id }}"
+          },
+          "matchingColumns": [],
+          "schema": []
+        },
+        "options": {}
+      },
+      "id": "save-notification-record",
+      "name": "Guardar Registro Notificación",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.4,
+      "position": [1780, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generar respuesta de confirmación\nconst notificationData = $('Procesar Solicitud Notificación').first().json;\nconst savedNotification = $input.first().json;\n\nconst sentChannels = notificationData.channels.join(', ');\n\nreturn {\n  json: {\n    success: true,\n    message: `Notificación enviada exitosamente por: ${sentChannels}`,\n    notification_id: savedNotification.id,\n    customer_id: notificationData.customer_id,\n    type: notificationData.type,\n    channels: notificationData.channels,\n    sent_at: savedNotification.sent_at\n  }\n};"
+      },
+      "id": "format-notification-response",
+      "name": "Formatear Respuesta Notificación",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2000, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generar respuesta de error\nconst errorData = $input.first().json;\n\nreturn {\n  json: {\n    success: false,\n    message: `Error al procesar notificación: ${errorData.message}`,\n    error_details: errorData\n  }\n};"
+      },
+      "id": "format-error-notification",
+      "name": "Formatear Error Notificación",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [900, 500]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}"
+      },
+      "id": "response-notification",
+      "name": "Respuesta Notificación",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [2220, 300]
+    }
+  ],
+  "connections": {
+    "Webhook - Enviar Notificación": {
+      "main": [
+        [
+          {
+            "node": "Procesar Solicitud Notificación",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Procesar Solicitud Notificación": {
+      "main": [
+        [
+          {
+            "node": "¿Hay Error en Datos?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Hay Error en Datos?": {
+      "main": [
+        [
+          {
+            "node": "Obtener Información Cliente",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Formatear Error Notificación",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Obtener Información Cliente": {
+      "main": [
+        [
+          {
+            "node": "Generar Contenido Notificación",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generar Contenido Notificación": {
+      "main": [
+        [
+          {
+            "node": "¿Enviar por Email?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "¿Enviar por WhatsApp?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "¿Enviar por SMS?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Enviar por Email?": {
+      "main": [
+        [
+          {
+            "node": "Enviar Notificación Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Enviar por WhatsApp?": {
+      "main": [
+        [
+          {
+            "node": "Enviar Notificación WhatsApp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Enviar por SMS?": {
+      "main": [
+        [
+          {
+            "node": "Enviar Notificación SMS",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar Notificación Email": {
+      "main": [
+        [
+          {
+            "node": "Guardar Registro Notificación",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar Notificación WhatsApp": {
+      "main": [
+        [
+          {
+            "node": "Guardar Registro Notificación",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar Notificación SMS": {
+      "main": [
+        [
+          {
+            "node": "Guardar Registro Notificación",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardar Registro Notificación": {
+      "main": [
+        [
+          {
+            "node": "Formatear Respuesta Notificación",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formatear Respuesta Notificación": {
+      "main": [
+        [
+          {
+            "node": "Respuesta Notificación",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Formatear Error Notificación": {
+      "main": [
+        [
+          {
+            "node": "Respuesta Notificación",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "1",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "id": "notification-flow",
+  "tags": [
+    {
+      "createdAt": "2024-01-01T00:00:00.000Z",
+      "updatedAt": "2024-01-01T00:00:00.000Z",
+      "id": "notification",
+      "name": "notification"
+    }
+  ]
+}
